@@ -34,5 +34,6 @@ Aceita `min`, `s`, `h`, zonas `Z1`–`Z7`, cadência em `rpm` e repetições `N 
 - Início de cada etapa: bipe longo + vibração + voz ("Zona 4, 2 minutos").
 - 10 s antes de trocar: voz com a próxima etapa.
 - Últimos 3 s: bipes curtos de contagem.
-- Os sons usam o canal de **alarme**, então tocam mesmo com o celular no silencioso.
+- **Com fone** (com fio ou Bluetooth): os avisos saem só no fone, no volume de mídia, e a música abaixa enquanto o app fala.
+- **Sem fone**: os avisos usam o canal de alarme e tocam no alto-falante mesmo com o celular no silencioso.
 - Pausar, pular e parar também pela notificação.

@@ -12,6 +12,10 @@ import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
+import android.os.Bundle;
+import android.speech.tts.UtteranceProgressListener;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
 import android.os.Build;
@@ -51,6 +55,10 @@ public class WorkoutService extends Service {
     final Handler h = new Handler(Looper.getMainLooper());
     PowerManager.WakeLock wl;
     ToneGenerator tg;
+    int tgStream = -1;
+    AudioManager am;
+    AudioFocusRequest focus;
+    final Runnable unduck = () -> { if (focus != null && am != null) am.abandonAudioFocusRequest(focus); };
     TextToSpeech tts;
     boolean ttsOk;
     Vibrator vib;
@@ -73,14 +81,16 @@ public class WorkoutService extends Service {
         NotificationChannel ch = new NotificationChannel(CH, "Treino em andamento", NotificationManager.IMPORTANCE_LOW);
         ch.setShowBadge(false);
         nm.createNotificationChannel(ch);
-        try { tg = new ToneGenerator(AudioManager.STREAM_ALARM, 100); } catch (Exception e) { tg = null; }
+        am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         vib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS && tts != null) {
                 tts.setLanguage(new Locale("pt", "BR"));
-                tts.setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) { }
+                    @Override public void onDone(String id) { h.postDelayed(unduck, 300); }
+                    @Override public void onError(String id) { h.postDelayed(unduck, 300); }
+                });
                 ttsOk = true;
             }
         });
@@ -225,20 +235,69 @@ public class WorkoutService extends Service {
         if (wl != null && wl.isHeld()) wl.release();
         if (tts != null) { tts.stop(); tts.shutdown(); tts = null; }
         if (tg != null) { tg.release(); tg = null; }
+        unduck.run();
         instance = null;
         super.onDestroy();
     }
 
     /* ---------- avisos ---------- */
 
+    /** Fone com fio, USB ou Bluetooth conectado? */
+    boolean headphones() {
+        if (am == null) return false;
+        for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            int t = d.getType();
+            if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    || t == AudioDeviceInfo.TYPE_USB_HEADSET) return true;
+            if (Build.VERSION.SDK_INT >= 31 && (t == AudioDeviceInfo.TYPE_BLE_HEADSET || t == AudioDeviceInfo.TYPE_BLE_SPEAKER)) return true;
+        }
+        return false;
+    }
+
+    /* Com fone: canal de mídia (só no fone, como o GPS do Maps). Sem fone: canal de alarme (toca no silencioso). */
+    AudioAttributes attrs(boolean speech) {
+        boolean hp = headphones();
+        return new AudioAttributes.Builder()
+                .setUsage(hp ? AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE : AudioAttributes.USAGE_ALARM)
+                .setContentType(speech ? AudioAttributes.CONTENT_TYPE_SPEECH : AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+    }
+
+    /** Abaixa a música enquanto o aviso toca. */
+    void duck(AudioAttributes a, long ms) {
+        if (am == null) return;
+        try {
+            h.removeCallbacks(unduck);
+            focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(a).setOnAudioFocusChangeListener(f -> { }).build();
+            am.requestAudioFocus(focus);
+            if (ms > 0) h.postDelayed(unduck, ms);
+        } catch (Exception ignored) { }
+    }
+
     void tone(int type, int ms) {
-        if (!prefs.getBoolean("beep", true) || tg == null) return;
-        try { tg.startTone(type, ms); } catch (Exception ignored) { }
+        if (!prefs.getBoolean("beep", true)) return;
+        int stream = headphones() ? AudioManager.STREAM_MUSIC : AudioManager.STREAM_ALARM;
+        try {
+            if (tg == null || tgStream != stream) {
+                if (tg != null) tg.release();
+                tg = new ToneGenerator(stream, ToneGenerator.MAX_VOLUME);
+                tgStream = stream;
+            }
+            duck(attrs(false), ms + 400);
+            tg.startTone(type, ms);
+        } catch (Exception ignored) { }
     }
 
     void say(String t) {
         if (!prefs.getBoolean("voice", true) || !ttsOk || tts == null) return;
-        tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "step");
+        AudioAttributes a = attrs(true);
+        tts.setAudioAttributes(a);
+        duck(a, 15000);
+        Bundle p = new Bundle();
+        p.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f);
+        tts.speak(t, TextToSpeech.QUEUE_FLUSH, p, "step");
     }
 
     void vibrate(long[] p) {
